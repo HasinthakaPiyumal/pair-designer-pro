@@ -2,3 +2,12 @@
 /mcp_toolcall.py
 /output.json
 /sample_html.html
+
+# Node
+*.log
+*.log.*
+node_modules
+
+out/
+*/**/dist/
+code.js
