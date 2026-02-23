@@ -1,0 +1,19 @@
+{
+  "name": "Figma AI Client",
+  "id": "1606360256121285801",
+  "api": "1.0.0",
+  "main": "dist/index.js",
+  "capabilities": [],
+  "enableProposedApi": false,
+  "documentAccess": "dynamic-page",
+  "editorType": [
+    "figma"
+  ],
+  "ui": "ui.html",
+  "networkAccess": {
+    "allowedDomains": [
+      "*"
+    ],
+    "reasoning": "Connects to a local MCP server for real-time design synchronization."
+  }
+}
