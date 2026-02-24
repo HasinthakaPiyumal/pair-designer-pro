@@ -126,8 +126,13 @@ export function mapTailwindClasses(classes: string[]): FigmaProperties {
         const stops = props.fills[0].gradientStops!;
         // Insert/replace at position 0
         const existing = stops.findIndex((s: any) => s.position === 0);
-        const alpha = extractAlphaModifier(colorStr);
-        const stop = { color: { ...color, a: alpha }, position: 0 };
+        let alpha = extractAlphaModifier(colorStr);
+        if ((color as any).a !== undefined && alpha === 1)
+          alpha = (color as any).a;
+        const stop = {
+          color: { r: color.r, g: color.g, b: color.b, a: alpha },
+          position: 0,
+        };
         if (existing >= 0) stops[existing] = stop;
         else stops.unshift(stop);
       }
@@ -151,8 +156,13 @@ export function mapTailwindClasses(classes: string[]): FigmaProperties {
           ];
         }
         const stops = props.fills[0].gradientStops!;
-        const alpha = extractAlphaModifier(colorStr);
-        const stop = { color: { ...color, a: alpha }, position: 0.5 };
+        let alpha = extractAlphaModifier(colorStr);
+        if ((color as any).a !== undefined && alpha === 1)
+          alpha = (color as any).a;
+        const stop = {
+          color: { r: color.r, g: color.g, b: color.b, a: alpha },
+          position: 0.5,
+        };
         // Remove any existing middle stop and add new
         const existing = stops.findIndex((s: any) => s.position === 0.5);
         if (existing >= 0) stops[existing] = stop;
@@ -179,8 +189,13 @@ export function mapTailwindClasses(classes: string[]): FigmaProperties {
           ];
         }
         const stops = props.fills[0].gradientStops!;
-        const alpha = extractAlphaModifier(colorStr);
-        const stop = { color: { ...color, a: alpha }, position: 1 };
+        let alpha = extractAlphaModifier(colorStr);
+        if ((color as any).a !== undefined && alpha === 1)
+          alpha = (color as any).a;
+        const stop = {
+          color: { r: color.r, g: color.g, b: color.b, a: alpha },
+          position: 1,
+        };
         const existing = stops.findIndex((s: any) => s.position === 1);
         if (existing >= 0) stops[existing] = stop;
         else stops.push(stop);
@@ -202,8 +217,15 @@ export function mapTailwindClasses(classes: string[]): FigmaProperties {
       const colorStr = cls.slice(3);
       const color = lookupTailwindColor(colorStr);
       if (color) {
-        const alpha = extractAlphaModifier(colorStr);
-        const fill: FigmaFill = { type: "SOLID", color };
+        let alpha = extractAlphaModifier(colorStr);
+        // Pick up alpha from rgba() colors (e.g. bg-[rgba(255,255,255,0.1)])
+        if ((color as any).a !== undefined && alpha === 1) {
+          alpha = (color as any).a;
+        }
+        const fill: FigmaFill = {
+          type: "SOLID",
+          color: { r: color.r, g: color.g, b: color.b },
+        };
         if (alpha < 1) fill.opacity = alpha;
         props.fills = [fill];
       }
@@ -220,8 +242,15 @@ export function mapTailwindClasses(classes: string[]): FigmaProperties {
       }
       const color = lookupTailwindColor(colorStr);
       if (color) {
-        const alpha = extractAlphaModifier(colorStr);
-        const fill: FigmaFill = { type: "SOLID", color };
+        let alpha = extractAlphaModifier(colorStr);
+        // Pick up alpha from rgba() colors (e.g. text-[rgba(255,255,255,0.5)])
+        if ((color as any).a !== undefined && alpha === 1) {
+          alpha = (color as any).a;
+        }
+        const fill: FigmaFill = {
+          type: "SOLID",
+          color: { r: color.r, g: color.g, b: color.b },
+        };
         if (alpha < 1) fill.opacity = alpha;
         props.textFills = [fill];
       }
@@ -1080,8 +1109,14 @@ export function mapTailwindClasses(classes: string[]): FigmaProperties {
         const colorStr = cls.slice(7); // starts at "[..."
         const color = lookupTailwindColor(colorStr);
         if (color) {
-          const alpha = extractAlphaModifier(colorStr);
-          const fill: FigmaFill = { type: "SOLID", color };
+          let alpha = extractAlphaModifier(colorStr);
+          if ((color as any).a !== undefined && alpha === 1) {
+            alpha = (color as any).a;
+          }
+          const fill: FigmaFill = {
+            type: "SOLID",
+            color: { r: color.r, g: color.g, b: color.b },
+          };
           if (alpha < 1) fill.opacity = alpha;
           props.strokes = [fill];
           if (props.strokeWeight === undefined) {
@@ -1150,8 +1185,14 @@ export function mapTailwindClasses(classes: string[]): FigmaProperties {
       const colorStr = cls.slice(7);
       const color = lookupTailwindColor(colorStr);
       if (color) {
-        const alpha = extractAlphaModifier(colorStr);
-        const fill: FigmaFill = { type: "SOLID", color };
+        let alpha = extractAlphaModifier(colorStr);
+        if ((color as any).a !== undefined && alpha === 1) {
+          alpha = (color as any).a;
+        }
+        const fill: FigmaFill = {
+          type: "SOLID",
+          color: { r: color.r, g: color.g, b: color.b },
+        };
         if (alpha < 1) fill.opacity = alpha;
         props.strokes = [fill];
         if (props.strokeWeight === undefined) {
@@ -1275,8 +1316,11 @@ export function mapTailwindClasses(classes: string[]): FigmaProperties {
       const colorStr = cls.slice(7);
       const color = lookupTailwindColor(colorStr);
       if (color) {
-        const alpha = extractAlphaModifier(colorStr);
-        const shadowColor = { ...color, a: alpha };
+        let alpha = extractAlphaModifier(colorStr);
+        if ((color as any).a !== undefined && alpha === 1) {
+          alpha = (color as any).a;
+        }
+        const shadowColor = { r: color.r, g: color.g, b: color.b, a: alpha };
         if (props.effects && props.effects.length > 0) {
           // Apply color to existing shadow effects
           for (const effect of props.effects) {
@@ -1535,6 +1579,8 @@ export function mapTailwindClasses(classes: string[]): FigmaProperties {
       if (px !== null) {
         props.x = px;
         props.rightOffset = px;
+        // inset-x sets both left and right edges → element fills parent horizontally
+        props.layoutSizingHorizontal = "FILL";
       }
       continue;
     }
@@ -1551,6 +1597,8 @@ export function mapTailwindClasses(classes: string[]): FigmaProperties {
       if (px !== null) {
         props.y = px;
         props.bottomOffset = px;
+        // inset-y sets both top and bottom edges → element fills parent vertically
+        props.layoutSizingVertical = "FILL";
       }
       continue;
     }
@@ -1569,6 +1617,9 @@ export function mapTailwindClasses(classes: string[]): FigmaProperties {
         props.y = px;
         props.rightOffset = px;
         props.bottomOffset = px;
+        // inset sets all four edges → element fills parent on both axes
+        props.layoutSizingHorizontal = "FILL";
+        props.layoutSizingVertical = "FILL";
       }
       continue;
     }
@@ -2137,6 +2188,18 @@ export function mapTailwindClasses(classes: string[]): FigmaProperties {
   if (bgClipText && props.fills && props.fills.length > 0) {
     props.textFills = props.fills;
     props.fills = [];
+  }
+
+  // Post-process: max-w-* without an explicit w-* should imply FILL sizing so that
+  // Figma's maxWidth constraint is actually enforced. In CSS, block elements naturally
+  // fill their parent width, so max-width constrains that fill. Without FILL sizing in
+  // Figma, maxWidth has no effect because the node has no width to constrain.
+  if (
+    props.maxWidth !== undefined &&
+    props.width === undefined &&
+    props.layoutSizingHorizontal === undefined
+  ) {
+    props.layoutSizingHorizontal = "FILL";
   }
 
   return props;

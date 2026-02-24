@@ -474,6 +474,8 @@ function resolveAbsoluteOffsets(node: SceneNode): void {
       const tyPctStr = child.getPluginData("__translateYPercent");
       const txStr = child.getPluginData("__translateX");
       const tyStr = child.getPluginData("__translateY");
+      const absFillH = child.getPluginData("__absoluteFillH");
+      const absFillV = child.getPluginData("__absoluteFillV");
 
       const childW = "width" in child ? (child as FrameNode).width : 0;
       const childH = "height" in child ? (child as FrameNode).height : 0;
@@ -534,16 +536,83 @@ function resolveAbsoluteOffsets(node: SceneNode): void {
       if (rightStr) {
         const rightOffset = parseFloat(rightStr);
         if (!isNaN(rightOffset)) {
-          child.x = container.width - childW - rightOffset;
+          // Check if both left and right offsets are stored (inset / stretch scenario)
+          const leftStr = child.getPluginData("__leftOffset");
+          if (leftStr) {
+            const leftOffset = parseFloat(leftStr);
+            if (!isNaN(leftOffset)) {
+              // Both edges defined: resize the child to fill between them
+              const targetW = container.width - leftOffset - rightOffset;
+              if (targetW > 0 && "resize" in child) {
+                (child as FrameNode).resize(
+                  targetW,
+                  "height" in child ? (child as FrameNode).height : 0,
+                );
+              }
+              child.x = leftOffset;
+            }
+            child.setPluginData("__leftOffset", "");
+          } else {
+            child.x = container.width - childW - rightOffset;
+          }
         }
         child.setPluginData("__rightOffset", ""); // clean up
       }
       if (bottomStr) {
         const bottomOffset = parseFloat(bottomStr);
         if (!isNaN(bottomOffset)) {
-          child.y = container.height - childH - bottomOffset;
+          // Check if both top and bottom offsets are stored (inset / stretch scenario)
+          const topStr = child.getPluginData("__topOffset");
+          if (topStr) {
+            const topOffset = parseFloat(topStr);
+            if (!isNaN(topOffset)) {
+              // Both edges defined: resize the child to fill between them
+              const targetH = container.height - topOffset - bottomOffset;
+              if (targetH > 0 && "resize" in child) {
+                (child as FrameNode).resize(
+                  "width" in child ? (child as FrameNode).width : 0,
+                  targetH,
+                );
+              }
+              child.y = topOffset;
+            }
+            child.setPluginData("__topOffset", "");
+          } else {
+            child.y = container.height - childH - bottomOffset;
+          }
         }
         child.setPluginData("__bottomOffset", ""); // clean up
+      }
+
+      // Resolve deferred FILL sizing for absolute children.
+      // At initial creation time, the parent may not have had its final dimensions,
+      // so the explicit resize was computed against incorrect parent width/height.
+      // Now the parent has been laid out, so we resize to the correct dimensions.
+      if (absFillH && "resize" in child) {
+        const parentContentW =
+          container.width -
+          (container.paddingLeft ?? 0) -
+          (container.paddingRight ?? 0);
+        if (parentContentW > 0) {
+          (child as FrameNode).resize(
+            parentContentW,
+            "height" in child ? (child as FrameNode).height : 0,
+          );
+        }
+        child.setPluginData("__absoluteFillH", "");
+      }
+      if (absFillV && "resize" in child) {
+        const parentContentH =
+          container.height -
+          (container.paddingTop ?? 0) -
+          (container.paddingBottom ?? 0);
+        if (parentContentH > 0) {
+          (child as FrameNode).resize(
+            "width" in child ? (child as FrameNode).width : 0,
+            parentContentH,
+          );
+        }
+        child.setPluginData("__absoluteFillV", "");
       }
     } catch {
       // Node may not support pluginData
@@ -1830,19 +1899,94 @@ function applyChildLayoutSizing(
           node.y += nodeH * ((props.translateYPercent as number) / 100);
         }
 
+        // When BOTH left (x) and right (rightOffset) are set (e.g. inset-0, inset-x-0),
+        // the element should stretch between the two edges. Compute the explicit width
+        // from parent dimensions minus the two offsets and resize the node.
         if (
+          props.x !== undefined &&
+          props.rightOffset !== undefined &&
+          props.xPercent === undefined
+        ) {
+          const targetW =
+            parentFrame.width -
+            (props.x as number) -
+            (props.rightOffset as number);
+          if (targetW > 0 && "resize" in node) {
+            (node as FrameNode).resize(
+              targetW,
+              "height" in node ? (node as FrameNode).height : nodeH,
+            );
+          }
+        } else if (
           props.rightOffset !== undefined &&
           props.x === undefined &&
           props.xPercent === undefined
         ) {
           node.x = parentFrame.width - nodeW - (props.rightOffset as number);
         }
+
+        // When BOTH top (y) and bottom (bottomOffset) are set (e.g. inset-0, inset-y-0),
+        // the element should stretch between the two edges. Compute the explicit height
+        // from parent dimensions minus the two offsets and resize the node.
         if (
+          props.y !== undefined &&
+          props.bottomOffset !== undefined &&
+          props.yPercent === undefined
+        ) {
+          const targetH =
+            parentFrame.height -
+            (props.y as number) -
+            (props.bottomOffset as number);
+          if (targetH > 0 && "resize" in node) {
+            (node as FrameNode).resize(
+              "width" in node ? (node as FrameNode).width : nodeW,
+              targetH,
+            );
+          }
+        } else if (
           props.bottomOffset !== undefined &&
           props.y === undefined &&
           props.yPercent === undefined
         ) {
           node.y = parentFrame.height - nodeH - (props.bottomOffset as number);
+        }
+
+        // For absolute children with FILL sizing (e.g. w-full on absolute elements),
+        // explicitly resize to the parent dimension as a fallback. Figma's FILL sizing
+        // may not always work reliably for absolute-positioned children.
+        if (
+          props.layoutSizingHorizontal === "FILL" &&
+          props.x === undefined &&
+          props.rightOffset === undefined &&
+          "resize" in node
+        ) {
+          const parentContentW =
+            parentFrame.width -
+            (parentFrame.paddingLeft ?? 0) -
+            (parentFrame.paddingRight ?? 0);
+          if (parentContentW > 0) {
+            (node as FrameNode).resize(
+              parentContentW,
+              "height" in node ? (node as FrameNode).height : nodeH,
+            );
+          }
+        }
+        if (
+          props.layoutSizingVertical === "FILL" &&
+          props.y === undefined &&
+          props.bottomOffset === undefined &&
+          "resize" in node
+        ) {
+          const parentContentH =
+            parentFrame.height -
+            (parentFrame.paddingTop ?? 0) -
+            (parentFrame.paddingBottom ?? 0);
+          if (parentContentH > 0) {
+            (node as FrameNode).resize(
+              "width" in node ? (node as FrameNode).width : nodeW,
+              parentContentH,
+            );
+          }
         }
       }
 
@@ -1887,14 +2031,30 @@ function applyChildLayoutSizing(
 
       // Store offsets as plugin data for deferred resolution
       // (parent may not have final dimensions during tree building)
-      if (props.rightOffset !== undefined && props.x === undefined) {
+      if (props.rightOffset !== undefined && props.x !== undefined) {
+        // Both edges defined (e.g. inset-0) — store both for deferred stretch resolution
+        try {
+          node.setPluginData("__rightOffset", String(props.rightOffset));
+          node.setPluginData("__leftOffset", String(props.x));
+        } catch {
+          /* non-default nodes may not support plugin data */
+        }
+      } else if (props.rightOffset !== undefined && props.x === undefined) {
         try {
           node.setPluginData("__rightOffset", String(props.rightOffset));
         } catch {
           /* non-default nodes may not support plugin data */
         }
       }
-      if (props.bottomOffset !== undefined && props.y === undefined) {
+      if (props.bottomOffset !== undefined && props.y !== undefined) {
+        // Both edges defined (e.g. inset-0) — store both for deferred stretch resolution
+        try {
+          node.setPluginData("__bottomOffset", String(props.bottomOffset));
+          node.setPluginData("__topOffset", String(props.y));
+        } catch {
+          /* non-default nodes may not support plugin data */
+        }
+      } else if (props.bottomOffset !== undefined && props.y === undefined) {
         try {
           node.setPluginData("__bottomOffset", String(props.bottomOffset));
         } catch {
@@ -1954,6 +2114,31 @@ function applyChildLayoutSizing(
       if (props.translateY !== undefined) {
         try {
           node.setPluginData("__translateY", String(props.translateY));
+        } catch {
+          /* non-default nodes may not support plugin data */
+        }
+      }
+      // Store FILL sizing flags for deferred resolution.
+      // Absolute children don't participate in Figma auto-layout FILL,
+      // so we must explicitly resize them once the parent has final dimensions.
+      if (
+        props.layoutSizingHorizontal === "FILL" &&
+        props.x === undefined &&
+        props.rightOffset === undefined
+      ) {
+        try {
+          node.setPluginData("__absoluteFillH", "1");
+        } catch {
+          /* non-default nodes may not support plugin data */
+        }
+      }
+      if (
+        props.layoutSizingVertical === "FILL" &&
+        props.y === undefined &&
+        props.bottomOffset === undefined
+      ) {
+        try {
+          node.setPluginData("__absoluteFillV", "1");
         } catch {
           /* non-default nodes may not support plugin data */
         }

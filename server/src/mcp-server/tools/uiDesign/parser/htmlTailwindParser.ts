@@ -698,16 +698,72 @@ function buildFrameLikeDescriptor(
   // TEXT nodes in vertical layouts must fill the parent width so that text
   // wraps instead of expanding infinitely (CSS text wraps by default;
   // Figma's textAutoResize="WIDTH_AND_HEIGHT" does not).
-  // This applies regardless of stretchChildren / items-center because in CSS
-  // even with items-center, block-level text still wraps at the container width;
-  // visual centering is handled by textAlignHorizontal, not layout alignment.
-  if (effectiveLayoutMode === "VERTICAL") {
+  //
+  // IMPORTANT: Only apply when this container has a bounded width (explicit
+  // width, FILL sizing, or maxWidth). In Figma, FILL children inside HUG
+  // parents cause circular sizing — the child fills the parent while the
+  // parent hugs the child, collapsing both to minimum width.
+  // In a HUG container, TEXT nodes should keep WIDTH_AND_HEIGHT auto-resize
+  // so they expand to their natural width and the parent hugs them.
+  const parentHasBoundedWidth =
+    propsWithoutMargin.width !== undefined ||
+    propsWithoutMargin.layoutSizingHorizontal === "FILL" ||
+    propsWithoutMargin.maxWidth !== undefined;
+
+  if (effectiveLayoutMode === "VERTICAL" && parentHasBoundedWidth) {
+    // When the parent uses a non-stretch cross-axis alignment (items-center,
+    // items-end) and we set FILL on TEXT children for wrapping, the FILL sizing
+    // makes counterAxisAlignItems irrelevant (FILL children span the full width).
+    // Propagate the parent's cross-axis alignment as textAlignHorizontal on
+    // TEXT children so the text is visually centered / right-aligned to match
+    // the CSS `items-center` / `items-end` behaviour.
+    const crossAlign = propsWithoutMargin.counterAxisAlignItems;
+    const textAlignFromCross: "CENTER" | "RIGHT" | undefined =
+      crossAlign === "CENTER"
+        ? "CENTER"
+        : crossAlign === "MAX"
+          ? "RIGHT"
+          : undefined;
+
     for (const child of children) {
       if (
         child.type === "TEXT" &&
         child.properties.layoutSizingHorizontal === undefined
       ) {
         child.properties.layoutSizingHorizontal = "FILL";
+        // Apply text alignment from parent's cross-axis alignment if the
+        // child doesn't already have explicit text alignment.
+        if (textAlignFromCross && !child.properties.textAlignHorizontal) {
+          child.properties.textAlignHorizontal = textAlignFromCross;
+        }
+      }
+      // Also handle TEXT nodes wrapped in margin frames (e.g. mb-8 on a <p> tag).
+      // wrapWithMarginIfNeeded wraps TEXT nodes in a FRAME with name ending "-margin",
+      // so the TEXT FILL logic above misses them. Reach into the wrapper and set FILL
+      // on both the wrapper and the inner TEXT so text wraps at the container width.
+      if (
+        child.type === "FRAME" &&
+        child.name.endsWith("-margin") &&
+        child.children &&
+        child.children.length === 1
+      ) {
+        const inner = child.children[0];
+        if (
+          inner.type === "TEXT" &&
+          inner.properties.layoutSizingHorizontal === undefined
+        ) {
+          inner.properties.layoutSizingHorizontal = "FILL";
+          if (textAlignFromCross && !inner.properties.textAlignHorizontal) {
+            inner.properties.textAlignHorizontal = textAlignFromCross;
+          }
+          // The wrapper must also FILL so the inner TEXT has a width to fill against
+          if (
+            child.properties.layoutSizingHorizontal === undefined ||
+            child.properties.layoutSizingHorizontal === "HUG"
+          ) {
+            child.properties.layoutSizingHorizontal = "FILL";
+          }
+        }
       }
     }
   }
@@ -848,6 +904,9 @@ function finalizeSizing(node: FigmaNodeDescriptor): void {
 /**
  * If a descriptor has margin properties, wrap it in a transparent spacer frame
  * that uses padding to simulate the margin. Otherwise return as-is.
+ *
+ * For TEXT-type nodes the wrapper is an autolayout FRAME; any explicit
+ * width / height on the text node is moved to the wrapper so the text fills it.
  */
 function wrapWithMarginIfNeeded(
   desc: FigmaNodeDescriptor,
@@ -872,8 +931,97 @@ function wrapWithMarginIfNeeded(
     (marginBottom && marginBottom > 0) ||
     (marginLeft && marginLeft > 0);
 
-  if (!hasMargin) return desc;
+  // TEXT nodes also need wrapping when they carry frame-only constraints
+  // (maxWidth, minWidth, etc.) that Figma TEXT nodes don't support.
+  const hasFrameConstraints =
+    desc.type === "TEXT" &&
+    (rest.maxWidth !== undefined ||
+      rest.minWidth !== undefined ||
+      rest.maxHeight !== undefined ||
+      rest.minHeight !== undefined);
 
+  if (!hasMargin && !hasFrameConstraints) return desc;
+
+  // ── TEXT nodes: wrap in an autolayout FRAME ─────────────────────────────
+  // Figma TEXT nodes don't participate in auto-layout padding, so we move the
+  // text into a wrapper FRAME. Any explicit width / height travels to the
+  // wrapper; the text node itself switches to FILL so it fills the wrapper.
+  if (desc.type === "TEXT") {
+    const {
+      width,
+      height,
+      layoutSizingHorizontal,
+      layoutSizingVertical,
+      // These are frame-level constraints — strip from TEXT, put on wrapper
+      maxWidth,
+      minWidth,
+      maxHeight,
+      minHeight,
+      ...textRest
+    } = rest;
+
+    const hasFixedWidth = width !== undefined;
+    const hasFixedHeight = height !== undefined;
+
+    // Wrapper sizing: FIXED when an explicit dimension was requested,
+    // FILL when the text wants to fill its own parent (or a maxWidth is set
+    // and no fixed width — mirrors CSS block-element fill-then-constrain behaviour),
+    // otherwise HUG.
+    const wrapperHSizing: "FIXED" | "HUG" | "FILL" =
+      layoutSizingHorizontal === "FILL"
+        ? "FILL"
+        : hasFixedWidth
+          ? "FIXED"
+          : maxWidth !== undefined
+            ? "FILL" // fill up to maxWidth, matching CSS max-width behaviour
+            : "HUG";
+    const wrapperVSizing: "FIXED" | "HUG" | "FILL" =
+      layoutSizingVertical === "FILL"
+        ? "FILL"
+        : hasFixedHeight
+          ? "FIXED"
+          : "HUG";
+
+    // Inner text should FILL the wrapper when the wrapper has a defined size
+    const innerHSizing: "FILL" | undefined =
+      hasFixedWidth || wrapperHSizing === "FILL" ? "FILL" : undefined;
+    const innerVSizing: "FILL" | undefined =
+      hasFixedHeight || layoutSizingVertical === "FILL" ? "FILL" : undefined;
+
+    const innerDesc: FigmaNodeDescriptor = {
+      ...desc,
+      properties: {
+        ...textRest,
+        ...(innerHSizing ? { layoutSizingHorizontal: innerHSizing } : {}),
+        ...(innerVSizing ? { layoutSizingVertical: innerVSizing } : {}),
+      },
+    };
+
+    return {
+      type: "FRAME",
+      name: `${desc.name}-margin`,
+      properties: {
+        layoutMode: "VERTICAL",
+        layoutSizingHorizontal: wrapperHSizing,
+        layoutSizingVertical: wrapperVSizing,
+        ...(hasFixedWidth ? { width } : {}),
+        ...(hasFixedHeight ? { height } : {}),
+        // Frame-level constraints travel to the wrapper
+        ...(maxWidth !== undefined ? { maxWidth } : {}),
+        ...(minWidth !== undefined ? { minWidth } : {}),
+        ...(maxHeight !== undefined ? { maxHeight } : {}),
+        ...(minHeight !== undefined ? { minHeight } : {}),
+        paddingTop: marginTop ?? 0,
+        paddingRight: marginRight ?? 0,
+        paddingBottom: marginBottom ?? 0,
+        paddingLeft: marginLeft ?? 0,
+        fills: [],
+      },
+      children: [innerDesc],
+    };
+  }
+
+  // ── Non-TEXT nodes: existing behavior ───────────────────────────────────
   // Strip margins from the inner node
   const innerDesc: FigmaNodeDescriptor = {
     ...desc,
@@ -922,7 +1070,13 @@ function createTextDescriptor(
       characters: text,
       fontSize: props.fontSize ?? 16,
       fontStyle: props.fontStyle ?? "Regular",
-      textAlignHorizontal: props.textAlignHorizontal ?? "LEFT",
+      // Only set textAlignHorizontal when explicitly provided.
+      // Leaving it undefined allows parent buildFrameLikeDescriptor logic
+      // to inject alignment from counterAxisAlignItems (e.g. items-center).
+      // The client and Figma default to LEFT when undefined.
+      ...(props.textAlignHorizontal
+        ? { textAlignHorizontal: props.textAlignHorizontal }
+        : {}),
       textAlignVertical: props.textAlignVertical,
       fills: fills,
       opacity: props.opacity,
@@ -934,6 +1088,32 @@ function createTextDescriptor(
       lineHeightPercent: props.lineHeightPercent,
       letterSpacing: props.letterSpacing,
       ...(varTextFill ? { varTextFill } : {}),
+      // Forward explicit sizing so wrapWithMarginIfNeeded can transfer them to the wrapper
+      ...(props.width !== undefined ? { width: props.width } : {}),
+      ...(props.height !== undefined ? { height: props.height } : {}),
+      ...(props.layoutSizingHorizontal !== undefined
+        ? { layoutSizingHorizontal: props.layoutSizingHorizontal }
+        : {}),
+      ...(props.layoutSizingVertical !== undefined
+        ? { layoutSizingVertical: props.layoutSizingVertical }
+        : {}),
+      // Forward frame-level constraints (Figma TEXT nodes don't support these;
+      // wrapWithMarginIfNeeded moves them onto the wrapper FRAME instead)
+      ...(props.maxWidth !== undefined ? { maxWidth: props.maxWidth } : {}),
+      ...(props.minWidth !== undefined ? { minWidth: props.minWidth } : {}),
+      ...(props.maxHeight !== undefined ? { maxHeight: props.maxHeight } : {}),
+      ...(props.minHeight !== undefined ? { minHeight: props.minHeight } : {}),
+      // Forward margin properties so wrapWithMarginIfNeeded detects them
+      ...(props.marginTop !== undefined ? { marginTop: props.marginTop } : {}),
+      ...(props.marginRight !== undefined
+        ? { marginRight: props.marginRight }
+        : {}),
+      ...(props.marginBottom !== undefined
+        ? { marginBottom: props.marginBottom }
+        : {}),
+      ...(props.marginLeft !== undefined
+        ? { marginLeft: props.marginLeft }
+        : {}),
     },
   };
 }

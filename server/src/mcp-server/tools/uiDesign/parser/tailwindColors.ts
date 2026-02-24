@@ -369,12 +369,23 @@ export function parseRawColor(raw: string): FigmaColor | null {
   }
 
   // rgb(R, G, B) or rgba(R, G, B, A)
-  const rgbMatch = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+  const rgbMatch = s.match(
+    /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/,
+  );
   if (rgbMatch) {
     const r = parseInt(rgbMatch[1], 10);
     const g = parseInt(rgbMatch[2], 10);
     const b = parseInt(rgbMatch[3], 10);
-    return { r: r / 255, g: g / 255, b: b / 255 };
+    const color: FigmaColor & { a?: number } = {
+      r: r / 255,
+      g: g / 255,
+      b: b / 255,
+    };
+    // Capture the alpha channel from rgba(R,G,B,A) if present
+    if (rgbMatch[4] !== undefined) {
+      color.a = parseFloat(rgbMatch[4]);
+    }
+    return color;
   }
 
   return null;
